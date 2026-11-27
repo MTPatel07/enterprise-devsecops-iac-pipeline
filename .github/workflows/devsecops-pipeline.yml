@@ -11,6 +11,10 @@ env:
   NODE_VERSION: '20'
   DOCKER_IMAGE: secureflow
   DOCKER_TAG: ${{ github.sha }}
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: ci_test_only
+  POSTGRES_DB: app_db
+  DATABASE_URL: postgresql://postgres:ci_test_only@localhost:5432/app_db
 
 jobs:
   # Week 1: Static Application Security Testing (SAST)
@@ -139,7 +143,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            DATABASE_URL=postgresql://postgres:ci_test_only@localhost:5432/app_db
+            DATABASE_URL=${{ env.DATABASE_URL }}
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
@@ -236,14 +240,14 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: ${{ secrets.CI_DB_USER || 'postgres' }}
-          POSTGRES_PASSWORD: ${{ secrets.CI_DB_PASSWORD || 'ci_test_only' }}
-          POSTGRES_DB: ${{ secrets.CI_DB_NAME || 'app_db' }}
+          POSTGRES_USER: ${{ env.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ env.POSTGRES_DB }}
         options: >-
-          --health-cmd "pg_isready -U ${{ secrets.CI_DB_USER || 'postgres' }} -d ${{ secrets.CI_DB_NAME || 'app_db' }}"
-          --health-interval 10s
+          --health-cmd "pg_isready -U ${{ env.POSTGRES_USER }} -d ${{ env.POSTGRES_DB }}"
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
         ports:
           - 5432:5432
 
@@ -266,7 +270,7 @@ jobs:
       - name: Build application
         run: npm run build
         env:
-          DATABASE_URL: postgresql://${{ secrets.CI_DB_USER || 'postgres' }}:${{ secrets.CI_DB_PASSWORD || 'ci_test_only' }}@localhost:5432/${{ secrets.CI_DB_NAME || 'app_db' }}
+          DATABASE_URL: ${{ env.DATABASE_URL }}
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -284,14 +288,14 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: ${{ secrets.CI_DB_USER || 'postgres' }}
-          POSTGRES_PASSWORD: ${{ secrets.CI_DB_PASSWORD || 'ci_test_only' }}
-          POSTGRES_DB: ${{ secrets.CI_DB_NAME || 'app_db' }}
+          POSTGRES_USER: ${{ env.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ env.POSTGRES_DB }}
         options: >-
-          --health-cmd "pg_isready -U ${{ secrets.CI_DB_USER || 'postgres' }} -d ${{ secrets.CI_DB_NAME || 'app_db' }}"
-          --health-interval 10s
+          --health-cmd "pg_isready -U ${{ env.POSTGRES_USER }} -d ${{ env.POSTGRES_DB }}"
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
         ports:
           - 5432:5432
 
@@ -308,15 +312,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build and start application
-        run: |
-          npm run build
-          npm start &
-          sleep 10
-          curl -f http://localhost:3000/api/health || exit 1
+      - name: Push database schema, build, and start application
         env:
-          DATABASE_URL: postgresql://${{ secrets.CI_DB_USER || 'postgres' }}:${{ secrets.CI_DB_PASSWORD || 'ci_test_only' }}@localhost:5432/${{ secrets.CI_DB_NAME || 'app_db' }}
+          DATABASE_URL: ${{ env.DATABASE_URL }}
           PORT: 3000
+        run: |
+          echo "Checking DB environment variables (masked):"
+          env | grep -i -E '^(POSTGRES_|DATABASE_URL)=' | sed -E 's/(POSTGRES_PASSWORD=).*/\1***/; s/(postgresql:\/\/[^:]+:)[^@]+/\1***/'
+          npx drizzle-kit push --force
+          npm run build
+          nohup npm start > app.log 2>&1 < /dev/null &
+          APP_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/api/health > /dev/null; then
+              echo "✅ Health check passed"
+              break
+            fi
+            sleep 2
+          done
+          if ! curl -f http://localhost:3000/api/health; then
+            echo "❌ Health check failed. Application logs:"
+            cat app.log
+            kill $APP_PID 2>/dev/null || true
+            exit 1
+          fi
 
       - name: OWASP ZAP Baseline Scan
         uses: zaproxy/action-baseline@v0.12.0
