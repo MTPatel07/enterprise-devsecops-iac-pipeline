@@ -361,14 +361,17 @@ jobs:
           allow_issue_writing: true
         continue-on-error: true
 
-      - name: Upload ZAP scan results
+      - name: Upload ZAP Scan Report
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: zap-scan-report
           path: |
             report_html.html
             report_json.json
-        if: always()
+            report_md.md
+          if-no-files-found: warn
+          retention-days: 30
 
   # Security Summary Report
   security-summary:
